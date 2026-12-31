@@ -1,0 +1,105 @@
+name: Fabriquer APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/apk.yml', 'icon.png']
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparer le projet
+        env:
+          CLE: ${{ secrets.KEYSTORE_B64 }}
+          URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          test -n "$CLE" || { echo "Secret KEYSTORE_B64 manquant"; exit 1; }
+          mkdir -p p/app/src/main/java/com/emanmath/app p/app/src/main/res/drawable
+          echo "$CLE" | tr -d '[:space:]' | base64 -d > p/app/eman.p12
+          cp icon.png p/app/src/main/res/drawable/icon.png
+          cat > p/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > p/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.emanmath.app'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.emanmath.app'
+              minSdk 23
+              targetSdk 34
+              versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER'))
+              versionName '1.0'
+            }
+            signingConfigs { eman {
+              storeFile file('eman.p12')
+              storePassword 'emanmath2026'
+              keyAlias 'eman'
+              keyPassword 'emanmath2026'
+            } }
+            buildTypes { release { signingConfig signingConfigs.eman } }
+          }
+          EOF
+          cat > p/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="EMAN.math" android:icon="@drawable/icon"
+                android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|uiMode">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > p/app/src/main/java/com/emanmath/app/MainActivity.java <<'EOF'
+          package com.emanmath.app;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.*;
+
+          public class MainActivity extends Activity {
+            private WebView w;
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              w = new WebView(this);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              w.setWebViewClient(new WebViewClient() {
+                @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                  if (r.isForMainFrame()) v.loadData("<meta charset='utf-8'><h2>Pas de connexion</h2><p><a href='__URL__'>Reessayer</a></p>", "text/html", "utf-8");
+                }
+              });
+              setContentView(w);
+              w.loadUrl("__URL__");
+            }
+            @Override public void onBackPressed() {
+              w.evaluateJavascript("(function(){var b=document.querySelector('.back');if(b){b.click();return true}return false})()",
+                r -> { if (!"true".equals(r)) finish(); });
+            }
+          }
+          EOF
+          sed -i "s#__URL__#$URL#g" p/app/src/main/java/com/emanmath/app/MainActivity.java
+      - name: Construire
+        run: gradle -p p assembleRelease
+      - name: Publier APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp p/app/build/outputs/apk/release/app-release.apk EMAN-math.apk
+          gh release create "v$GITHUB_RUN_NUMBER" EMAN-math.apk --title "EMAN.math v$GITHUB_RUN_NUMBER" --notes "Application Android"
